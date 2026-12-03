@@ -1,0 +1,112 @@
+{
+  "plugins": {
+    "readers": {
+      "airthings_reader": {
+        "implementation": "airthings",
+        "settings": {
+          "client_id": "REPLACE_WITH_AIRTHINGS_CLIENT_ID",
+          "client_secret": "REPLACE_WITH_AIRTHINGS_CLIENT_SECRET",
+          "account_id": "",
+          "request_timeout": "15s",
+          "unit": "imperial"
+        }
+      }
+    },
+    "writers": {
+      "topgreener_writer": {
+        "implementation": "topgreener",
+        "settings": {
+          "mobile": {
+            "device_id": "REPLACE_WITH_PERSISTED_32_CHARACTER_LOWERCASE_HEX_ID",
+            "package_name": "REPLACE_WITH_TOPGREENER_PACKAGE_NAME",
+            "app_ttid": "REPLACE_WITH_APP_TTID",
+            "app_version": "REPLACE_WITH_APP_VERSION",
+            "client_id": "REPLACE_WITH_MOBILE_APP_CLIENT_ID",
+            "app_secret": "REPLACE_WITH_APP_SECRET",
+            "super_secret": "REPLACE_WITH_APP_SIGNING_MATERIAL",
+            "app_certhash": "REPLACE_WITH_APP_CERTIFICATE_FINGERPRINT",
+            "email": "REPLACE_WITH_TOPGREENER_ACCOUNT_EMAIL",
+            "password": "REPLACE_WITH_TOPGREENER_ACCOUNT_PASSWORD",
+            "switch_dp": "",
+            "request_timeout": "15s"
+          }
+        }
+      }
+    }
+  },
+  "interactions": [
+    {
+      "name": "example-radon-on",
+      "enabled": false,
+      "interval": "5m",
+      "condition": {
+        "any": [
+          {
+            "read": {
+              "plugin": "airthings_reader",
+              "source": "REPLACE_WITH_FIRST_RADON_SOURCE_ID",
+              "measurement": "radon"
+            },
+            "operator": "greater_than",
+            "value": 0,
+            "unit": "pCi/L"
+          },
+          {
+            "read": {
+              "plugin": "airthings_reader",
+              "source": "REPLACE_WITH_SECOND_RADON_SOURCE_ID",
+              "measurement": "radon"
+            },
+            "operator": "greater_than",
+            "value": 0,
+            "unit": "pCi/L"
+          }
+        ]
+      },
+      "write": {
+        "plugin": "topgreener_writer",
+        "destination": "REPLACE_WITH_DESTINATION_ID",
+        "action": "turn_on"
+      }
+    },
+    {
+      "name": "example-radon-off",
+      "enabled": false,
+      "interval": "5m",
+      "condition": {
+        "all": [
+          {
+            "read": {
+              "plugin": "airthings_reader",
+              "source": "REPLACE_WITH_FIRST_RADON_SOURCE_ID",
+              "measurement": "radon"
+            },
+            "operator": "less_than",
+            "value": 0,
+            "unit": "pCi/L"
+          },
+          {
+            "read": {
+              "plugin": "airthings_reader",
+              "source": "REPLACE_WITH_SECOND_RADON_SOURCE_ID",
+              "measurement": "radon"
+            },
+            "operator": "less_than",
+            "value": 0,
+            "unit": "pCi/L"
+          }
+        ]
+      },
+      "write": {
+        "plugin": "topgreener_writer",
+        "destination": "REPLACE_WITH_DESTINATION_ID",
+        "action": "turn_off"
+      }
+    }
+  ],
+  "runtime": {
+    "cycle_timeout": "1m",
+    "max_reading_age": "0s",
+    "confirmation_timeout": "10m"
+  }
+}

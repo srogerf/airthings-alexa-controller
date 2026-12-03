@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Build a tested, credential-free Linux release with a pinned Go compiler."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+ROOT = Path(__file__).resolve().parent.parent
+MIN_GO = (1, 27, 4)
+
+
+def command(args, env=None, capture=False):
+    return subprocess.run(args, cwd=ROOT, env=env, check=True,
+                          text=True, capture_output=capture)
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def build(args):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", args.version):
+        raise SystemExit("Version must contain only letters, digits, dots, underscores and hyphens")
+    go = str(Path(args.go).resolve()) if "/" in args.go else shutil.which(args.go)
+    if not go:
+        raise SystemExit("Go compiler not found; pass --go PATH")
+    env = dict(os.environ, GOCACHE=str(ROOT / "tmp/go-cache-release"), GOTOOLCHAIN="local")
+    toolchain = command([go, "version"], env, True).stdout.strip()
+    match = re.search(r"go(\d+)\.(\d+)(?:\.(\d+))?", toolchain)
+    if not match or tuple(int(x or 0) for x in match.groups()) < MIN_GO:
+        raise SystemExit("Release builds require Go 1.27.4 or newer; system Go was not changed")
+    command([go, "test", "-race", "-timeout", "90s", "./..."], env)
+    command([go, "vet", "./..."], env)
+    command([sys.executable, "-m", "unittest", "discover", "-s", "release", "-p", "test_*.py"])
+    files = sorted(filter(None, command(
+        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+        capture=True).stdout.split("\0")))
+    source = hashlib.sha256()
+    for name in files:
+        path = ROOT / name
+        if path.is_file():
+            source.update(name.encode() + b"\0" + path.read_bytes() + b"\0")
+    source_hash = source.hexdigest()
+    commit = command(["git", "rev-parse", "HEAD"], capture=True).stdout.strip()
+    dirty = bool(command(["git", "status", "--porcelain"], capture=True).stdout.strip())
+    output = (ROOT / args.output).resolve()
+    if output == ROOT or not output.is_relative_to(ROOT):
+        raise SystemExit("Release output must be a subdirectory of this checkout")
+    ignored = subprocess.run(["git", "check-ignore", "--quiet", str(output / "release-output")], cwd=ROOT)
+    if ignored.returncode != 0:
+        raise SystemExit("Release output must be ignored by Git (for example dist/ or tmp/)")
+    output.mkdir(parents=True, exist_ok=True)
+    name = f"airthings-alexa-controller-{args.version}-linux-{args.arch}"
+    bundle = output / name
+    archive = output / (name + ".tar.gz")
+    if bundle.exists() or archive.exists():
+        raise SystemExit("Release output exists; choose another --version or --output")
+    staging = Path(tempfile.mkdtemp(prefix=".release-", dir=output))
+    try:
+        for folder in ["bin", "config", "docs"]:
+            (staging / folder).mkdir()
+        build_env = dict(env, CGO_ENABLED="0", GOOS="linux", GOARCH=args.arch)
+        flags = f"-s -w -X main.version={args.version} -X main.commit={commit} -X main.sourceHash={source_hash}"
+        command([go, "build", "-trimpath", "-buildvcs=false", "-ldflags", flags,
+                 "-o", str(staging / "bin/airthings-controller"), "./src"], build_env)
+        for script in ["controller", "plugins", "run", "monitor", "validate", "evaluate", "run-once", "install-service", "install-cron", "cron-run", "daemon-control", "stop-daemon", "start", "stop", "status"]:
+            shutil.copy2(ROOT / "bin" / script, staging / "bin" / script)
+        shutil.copy2(ROOT / "config/config.example.json", staging / "config/config.example.json")
+        for doc in (ROOT / "docs").glob("*.md"):
+            text = doc.read_text()
+            for plugin in ["airthings", "topgreener"]:
+                text = text.replace(f"../src/plugins/{plugin}/README.md", f"plugins/{plugin}.md")
+            (staging / "docs" / doc.name).write_text(text)
+        (staging / "docs/plugins").mkdir()
+        for plugin in ["airthings", "topgreener"]:
+            text = (ROOT / "src/plugins" / plugin / "README.md").read_text()
+            text = text.replace("../../../docs/", "../")
+            (staging / "docs/plugins" / (plugin + ".md")).write_text(text)
+        shutil.copy2(ROOT / "release/install.sh", staging / "install.sh")
+        shutil.copytree(ROOT / "release/systemd", staging / "systemd")
+        (staging / "VERSION").write_text(args.version + "\n")
+        (staging / "BUILD.json").write_text(json.dumps({
+            "version": args.version, "commit": commit, "dirty": dirty,
+            "source_sha256": source_hash, "toolchain": toolchain,
+            "os": "linux", "arch": args.arch, "cgo": False,
+            "checks": ["go test -race ./...", "go vet ./..."],
+            "credentials_included": False}, indent=2) + "\n")
+        (staging / "README.txt").write_text(
+            "Read docs/release.md for installation and operation.\n"
+            "Private credentials are not included. Existing configs are never overwritten.\n"
+            "Nothing starts automatically. Default interactions are disabled.\n")
+        sums = []
+        for path in sorted(staging.rglob("*")):
+            if path.is_file():
+                path.chmod(0o755 if path.parent.name == "bin" or path.name == "install.sh" else 0o644)
+                sums.append(f"{digest(path)}  {path.relative_to(staging)}\n")
+        (staging / "SHA256SUMS").write_text("".join(sums))
+        staging.rename(bundle)
+        with tarfile.open(archive, "w:gz") as tar:
+            tar.add(bundle, arcname=name)
+        checksum = archive.with_name(archive.name + ".sha256")
+        checksum.write_text(f"{digest(archive)}  {archive.name}\n")
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging)
+    print(archive.relative_to(ROOT))
+    print(checksum.relative_to(ROOT))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", default="0.1.0-rc.1")
+    parser.add_argument("--arch", choices=["amd64", "arm64"], default="amd64")
+    parser.add_argument("--go", default="go")
+    parser.add_argument("--output", default="dist")
+    build(parser.parse_args())

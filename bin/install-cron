@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Manage only this application's block in the current non-root user's crontab."""
+import argparse
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+BEGIN = '# BEGIN airthings-alexa-controller'
+END = '# END airthings-alexa-controller'
+
+
+def existing_crontab():
+    result = subprocess.run(['crontab', '-l'], capture_output=True, text=True,
+                            env=dict(os.environ, LC_ALL='C'), check=False)
+    if result.returncode == 0:
+        return result.stdout
+    if result.returncode == 1 and result.stderr.startswith('no crontab for '):
+        return ''
+    raise ValueError('Cannot read existing crontab; it was not changed')
+
+
+def replace_block(existing, block):
+    lines = existing.splitlines(keepends=True)
+    starts = [i for i, line in enumerate(lines) if line.rstrip('\n') == BEGIN]
+    ends = [i for i, line in enumerate(lines) if line.rstrip('\n') == END]
+    if not starts and not ends:
+        return existing + ('\n' if existing and not existing.endswith('\n') else '') + block
+    if len(starts) != 1 or len(ends) != 1 or starts[0] >= ends[0]:
+        raise ValueError('Ambiguous managed cron block; existing crontab was not changed')
+    return ''.join(lines[:starts[0]]) + block + ''.join(lines[ends[0]+1:])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument('--install', action='store_true', help='activate the managed cron entry')
+    action.add_argument('--remove', action='store_true', help='remove only the managed cron entry')
+    action.add_argument('--print', action='store_true', help='preview only (default)')
+    parser.add_argument('--every-minutes', type=int, choices=[1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60], default=5)
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parent.parent
+    if not re.fullmatch(r'[A-Za-z0-9_./-]+', str(root)):
+        raise ValueError('Cron installation requires a prefix without spaces or shell/cron special characters')
+    if not (root/'bin/airthings-controller').is_file() and not (root/'current/bin/airthings-controller').is_file():
+        raise ValueError('Install a compiled release before installing cron')
+    schedule = '0 * * * *' if args.every_minutes == 60 else f'*/{args.every_minutes} * * * *'
+    block = BEGIN+'\n'+schedule+' '+str(root/'bin/cron-run')+' >/dev/null 2>&1\n'+END+'\n'
+    if not args.install and not args.remove:
+        print(block, end='')
+        return
+    if os.geteuid() == 0:
+        raise ValueError('Run cron installation as the intended non-root account, without sudo')
+    if args.install:
+        # Offline validation only. Installing cron authorizes future live runs.
+        subprocess.run([str(root/'bin/validate')], check=True, stdout=subprocess.DEVNULL)
+        for command in ['is-active', 'is-enabled']:
+            try:
+                result = subprocess.run(['systemctl', command, '--quiet', 'airthings-alexa-controller.service'],
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            except FileNotFoundError:
+                break
+            if result.returncode == 0:
+                raise ValueError('Stop and disable the controller systemd service before enabling cron')
+    previous = existing_crontab()
+    updated = replace_block(previous, '' if args.remove else block)
+    if updated != previous:
+        subprocess.run(['crontab', '-'], input=updated, text=True, check=True)
+    print('Managed cron entry '+('removed; an in-flight cycle may still finish.' if args.remove else 'installed; the next tick can switch devices.'))
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        print('Cron setup failed: '+(str(error) if isinstance(error, ValueError) else 'check command availability, configuration and permissions'), file=sys.stderr)
+        sys.exit(1)

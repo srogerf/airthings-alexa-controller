@@ -1,0 +1,28 @@
+#!/bin/sh
+# One fresh process per tick; all outage/confirmation state is private and durable.
+set -eu
+PATH=/usr/bin:/bin
+export PATH
+umask 077
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+[ "$(id -u)" -ne 0 ] || { echo 'Run cron as a non-root account' >&2; exit 1; }
+if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet airthings-alexa-controller.service; then
+  echo 'Controller systemd service is active; refusing concurrent cron control' >&2
+  exit 1
+fi
+[ ! -L "$root/state" ] || { echo 'State directory must not be a symlink' >&2; exit 1; }
+mkdir -p "$root/state"
+chmod 700 "$root/state"
+for name in daemon.lock cron.lock cron.log cron.log.1; do
+  [ ! -L "$root/state/$name" ] || { echo 'Cron state/log paths must not be symlinks' >&2; exit 1; }
+done
+exec 8>"$root/state/daemon.lock"
+flock -n 8 || exit 0
+exec 9>"$root/state/cron.lock"
+flock -n 9 || exit 0
+# Bound private logs to the current file and one prior file (about 1 MiB each,
+# plus at most one cycle). Rotation runs under the same lock as control.
+if [ -f "$root/state/cron.log" ] && [ "$(wc -c < "$root/state/cron.log")" -ge 1048576 ]; then
+  mv -f "$root/state/cron.log" "$root/state/cron.log.1"
+fi
+exec "$root/bin/controller" run-once --state-file "$root/state/controller.json" >>"$root/state/cron.log" 2>&1

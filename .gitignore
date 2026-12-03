@@ -8,6 +8,8 @@
 
 # Runtime output
 logs/
+/state/
+.controller-locks/
 data/
 *.log
 
@@ -19,3 +21,9 @@ __pycache__/
 node_modules/
 dist/
 .DS_Store
+
+# Private setup and diagnostic artifacts
+/tmp/
+
+# Local editor toolchain selection
+/.vscode/settings.json

@@ -1,0 +1,43 @@
+#!/bin/sh
+# Render/install a system service without enabling or starting it.
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+service_user=
+print_only=false
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --user) [ "$#" -ge 2 ] || exit 2; service_user=$2; shift 2 ;;
+    --print) print_only=true; shift ;;
+    --help|-h) echo 'Usage: install-service --user EXISTING_NONROOT_ACCOUNT [--print]'; exit 0 ;;
+    *) echo 'Unknown service installer argument' >&2; exit 2 ;;
+  esac
+done
+case "$service_user" in ''|root|*[!A-Za-z0-9_-]*) echo 'An explicit non-root service account is required' >&2; exit 2 ;; esac
+case "$root" in *[!A-Za-z0-9_./-]*) echo 'System service prefix must not contain spaces or shell/systemd special characters' >&2; exit 1 ;; esac
+if [ -x "$root/current/bin/airthings-controller" ]; then
+  template="$root/current/systemd/airthings-alexa-controller.service.in"
+elif [ -x "$root/bin/airthings-controller" ]; then
+  template="$root/systemd/airthings-alexa-controller.service.in"
+else
+  echo 'Install a compiled release before installing its system service' >&2; exit 1
+fi
+[ -f "$template" ] || { echo 'Systemd unit template is missing' >&2; exit 1; }
+render() { sed -e "s|@SERVICE_USER@|$service_user|g" -e "s|@APP_ROOT@|$root|g" "$template"; }
+if [ "$print_only" = true ]; then render; exit 0; fi
+[ "$(id -u)" -eq 0 ] || { echo 'Installing a system unit requires root; use --print to review first' >&2; exit 1; }
+[ "$(id -u "$service_user")" -ne 0 ] || { echo 'Service account must exist and be non-root' >&2; exit 1; }
+# Validation constructs configured clients without authenticating or operating devices.
+runuser -u "$service_user" -- "$root/bin/validate" >/dev/null
+unit=/etc/systemd/system/airthings-alexa-controller.service
+if [ -L "$unit" ]; then echo 'Refusing to replace a service unit symlink' >&2; exit 1; fi
+if [ -e "$unit" ] && ! grep -q '^Description=Airthings measurement and TOPGREENER controller$' "$unit"; then
+  echo 'Existing service unit is not managed by this installer' >&2; exit 1
+fi
+staging=$(mktemp /etc/systemd/system/.airthings-controller.XXXXXX)
+trap 'rm -f -- "$staging"' EXIT HUP INT TERM
+render > "$staging"
+chmod 644 "$staging"
+mv -- "$staging" "$unit"
+trap - EXIT HUP INT TERM
+systemctl daemon-reload
+echo 'System unit installed; not enabled or started.'

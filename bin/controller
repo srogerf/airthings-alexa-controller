@@ -1,0 +1,34 @@
+#!/bin/sh
+# Development launcher and compiler-free installed-release launcher.
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+if [ -x "$root/current/bin/airthings-controller" ]; then
+  binary="$root/current/bin/airthings-controller"
+  config="$root/config/config.json"
+elif [ -x "$root/bin/airthings-controller" ]; then
+  binary="$root/bin/airthings-controller"
+  config="$root/config/config.json"
+else
+  cd "$root"
+  umask 077
+  mkdir -p tmp/bin tmp/go-cache
+  if [ ! -e tmp/go.mod ]; then
+    printf 'module local.invalid/airthings-controller-scratch\n\ngo 1.22\n' > tmp/go.mod
+  fi
+  GOCACHE="$root/tmp/go-cache" go build -o "$root/tmp/bin/airthings-controller" ./src
+  binary="$root/tmp/bin/airthings-controller"
+  config="$root/.private/config.json"
+fi
+command=${1:---help}
+if [ "$#" -gt 0 ]; then shift; fi
+case "$command" in
+  --help|-h|help|version|--version) exec "$binary" "$command" "$@" ;;
+esac
+if [ "$command" = read ] && [ "$#" -gt 0 ]; then
+  case "$1" in
+    -*) ;;
+    *) measurement=$1; shift
+       exec "$binary" "$command" "$measurement" --config "$config" "$@" ;;
+  esac
+fi
+exec "$binary" "$command" --config "$config" "$@"
